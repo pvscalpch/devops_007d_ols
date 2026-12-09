@@ -395,7 +395,7 @@ El motivo concreto por el que nos hizo falta orquestación, y no simplemente lev
 
 ## 12. Orquestación en Kubernetes
 
-**Alcance.** Los manifiestos de [`k8s/`](k8s/) e [`istio/`](istio/) describen el despliegue del microservicio en un clúster de Kubernetes con Istio. **No se aplicaron contra un clúster real:** los laboratorios de AWS disponibles para el curso no permiten crear clústeres de Kubernetes, y hacerlo en una cuenta personal tiene costo. Lo que se entrega son los manifiestos y el razonamiento detrás de cada recurso.
+**Alcance.** Los manifiestos de [`k8s/`](k8s/) se aplican de verdad en cada push a `main`: el job `deploy-k8s` del pipeline crea un clúster de Kubernetes efímero con **kind** dentro del runner, despliega la aplicación, el autoescalado y el monitoreo, y corre pruebas de aceptación contra el clúster (ver la sección 18). Los laboratorios de AWS del curso no permiten crear clústeres EKS, y kind da un clúster real y sin costo para lo mismo. Los manifiestos de [`istio/`](istio/) y [`k8s/04-httproute.yaml`](k8s/04-httproute.yaml) requieren Istio instalado y siguen siendo la descripción del despliegue en un clúster con malla de servicios.
 
 ### Los recursos y qué resuelve cada uno
 
@@ -408,6 +408,7 @@ El motivo concreto por el que nos hizo falta orquestación, y no simplemente lev
 | `Service` | IP virtual y nombre DNS estables delante de réplicas que van y vienen. `mysql.ms-auth-user.svc.cluster.local` no cambia aunque el pod se reprograme |
 | `Gateway` | Punto de entrada desde Internet. En EKS se materializa como un balanceador de carga de AWS |
 | `HTTPRoute` | Reglas sobre ese punto de entrada: qué ruta va a qué Service, y con qué peso |
+| `HorizontalPodAutoscaler` | Ajusta solo el número de réplicas entre 2 y 5 según el uso de CPU ([`k8s/05-hpa.yaml`](k8s/05-hpa.yaml)). Reemplaza el `--scale` manual de Compose |
 
 ### Las tres sondas
 
@@ -589,12 +590,13 @@ El pipeline se detiene en cualquiera de estas puertas, y cada etapa posterior de
 
 | Puerta | Qué comprueba | Qué pasa si falla |
 |---|---|---|
-| Pruebas unitarias | 13 pruebas con Mockito, sin base de datos | Se detiene. No se construye nada |
+| Pruebas unitarias | 14 pruebas con Mockito, sin base de datos | Se detiene. No se construye nada |
 | Auditoría de secretos | GitLeaks sobre la historia completa | Se detiene antes de construir la imagen |
 | Pruebas de integración | Arranque real contra MySQL con migraciones Flyway | Se detiene. No se construye la imagen |
 | Análisis de código | Quality Gate de SonarCloud, con espera bloqueante | Se detiene |
 | Análisis de seguridad | Trivy sobre la imagen, severidad `CRITICAL` | Se detiene. No se despliega |
 | Despliegue | Verificación del endpoint de salud tras levantar el stack | Se marca en rojo y se publican los logs |
+| Despliegue en Kubernetes | Rollout completo, 7 pruebas de aceptación, monitoreo recogiendo métricas y HPA midiendo CPU | Se marca en rojo y se guardan los logs y eventos de todos los pods |
 
 La condición de cada etapa comprueba de forma explícita el resultado de la anterior en lugar de heredarlo. Esa regla existe por un problema concreto que apareció durante la EP2: un job omitido en un Pull Request propagaba la omisión por toda la cadena, y el escaneo de seguridad terminaba sin ejecutarse.
 
@@ -658,3 +660,86 @@ Bueno por mi parte las cosas que aprendí al hacer esta primera evaluación fue 
 ### Pascal Pacheco
 
 Por mi parte, esta evaluación me sirvió harto para reforzar mis conocimientos sobre Git y GitHub, ya que había varias cosas que no recordaba tan bien o que simplemente no sabía. Esto fue una de las razones por las que tomé este optativo, y creo que hacer el proyecto de forma práctica me ayudó bastante a entender mejor el uso de ramas, Pull Requests y GitFlow.
+
+---
+
+# Evaluación Final Transversal — Kubernetes y monitoreo en funcionamiento
+
+## 18. Despliegue continuo en Kubernetes (producción simulada)
+
+Hasta la EP3 los manifiestos de Kubernetes eran solo una descripción. Ahora el pipeline tiene un job más, `deploy-k8s`, que los aplica en un clúster real después de que la imagen pasó por staging.
+
+```
+pruebas ─► imagen ─► seguridad ─► staging (Compose) ─► producción simulada (Kubernetes)
+```
+
+| Paso | Qué hace | Por qué |
+|---|---|---|
+| Crear el clúster | `helm/kind-action` levanta Kubernetes dentro de Docker en el runner | Un clúster completo, efímero y sin costo |
+| metrics-server | Instala el componente que mide CPU y memoria de cada pod | Sin él, el HPA no puede decidir y muestra `<unknown>` |
+| Cargar la imagen | `docker pull` de `ms-auth-user:sha-<commit>` y `kind load` | Se despliega exactamente la imagen que se construyó y escaneó en esta misma ejecución |
+| Desplegar | [`scripts/desplegar-k8s.sh`](scripts/desplegar-k8s.sh): namespace, Secret, MySQL, aplicación, HPA, Prometheus y Grafana | El mismo script sirve en el pipeline y en un clúster local |
+| Pruebas de aceptación | [`scripts/pruebas-aceptacion.sh`](scripts/pruebas-aceptacion.sh) contra el Service del clúster | Ver la sección 19 |
+| Verificar monitoreo | [`scripts/verificar-monitoreo.sh`](scripts/verificar-monitoreo.sh) | Que Prometheus lea todas las réplicas y Grafana tenga el dashboard |
+| Verificar HPA | Espera a que el HPA reporte un porcentaje de CPU | Prueba que el autoescalado tiene datos para actuar |
+| Evidencia | Resumen con commit, imagen y estado del clúster; logs y eventos de cada pod como artefacto | El clúster se destruye al terminar; los logs no |
+
+El job corre en cada push a `main` y también se puede lanzar a mano desde la pestaña **Actions** (`workflow_dispatch`). Usa un entorno de GitHub propio, `produccion-simulada`, separado de `staging`: en **Settings → Environments** se le pueden exigir revisores, y entonces el despliegue queda en pausa hasta que alguien lo apruebe.
+
+### Autoescalado
+
+[`k8s/05-hpa.yaml`](k8s/05-hpa.yaml) mantiene entre 2 y 5 réplicas y agrega una cuando la CPU promedio pasa del 70 % de lo reservado. Sube rápido (hasta 2 pods por minuto) y baja despacio (espera 5 minutos y quita de a uno), para no crear y destruir pods con cada ráfaga de tráfico. La memoria no se usa como señal: la JVM la reserva al arrancar y no la devuelve, y el HPA escalaría sin que hubiera más tráfico.
+
+## 19. Pruebas de aceptación
+
+Las pruebas unitarias y de integración verifican el código. Las de aceptación verifican lo que quedó **desplegado**, usándolo como lo haría un cliente:
+
+1. `GET /api/health` responde `UP`.
+2. Un usuario nuevo se registra.
+3. Con su clave obtiene un `accessToken`.
+4. Con una clave equivocada **no** lo obtiene.
+5. Con el token, `GET /auth/me` devuelve a ese mismo usuario.
+6. Sin token, `GET /auth/me` se rechaza.
+7. Un usuario común no puede ejecutar `PUT /auth/promote`, que es solo para administradores.
+
+Si alguna falla, el job termina en rojo. **Ya encontraron un error real:** al correrlas varias veces seguidas, el login respondía `409` cuando se hacía en el mismo segundo que el registro. Los dos refresh tokens salían idénticos (mismo usuario, misma hora de emisión, misma firma) y chocaban con la restricción `UNIQUE` de la tabla `refresh_token`. Ninguna prueba unitaria lo detectaba porque usan la base de datos simulada. Se corrigió agregando un identificador único (`jti`) a cada refresh token en `JwtUtil`, con una prueba unitaria de regresión.
+
+## 20. Monitoreo funcionando: Prometheus y Grafana
+
+La sección 13 describía la estrategia. Ahora está implementada, con los mismos archivos para Docker Compose y para Kubernetes:
+
+| Archivo | Qué contiene |
+|---|---|
+| [`monitoring/prometheus/alertas.yml`](monitoring/prometheus/alertas.yml) | Las 6 reglas de alerta de la sección 13: servicio caído, errores 5xx, latencia de login, pool de conexiones, heap de la JVM y logins rechazados |
+| [`monitoring/prometheus/prometheus.yml`](monitoring/prometheus/prometheus.yml) | Descubre las réplicas en Compose por DNS |
+| [`monitoring/prometheus/prometheus-k8s.yml`](monitoring/prometheus/prometheus-k8s.yml) | Descubre los pods en Kubernetes por sus anotaciones `prometheus.io/*` |
+| [`monitoring/grafana/dashboards/ms-auth-user.json`](monitoring/grafana/dashboards/ms-auth-user.json) | El dashboard, versionado en Git |
+| [`monitoring/k8s/`](monitoring/k8s/) | Prometheus (con permisos de solo lectura) y Grafana en el namespace `monitoreo` |
+
+Para que los percentiles de latencia existan, `application.properties` publica ahora el histograma de `http.server.requests`.
+
+![Dashboard de Grafana](docs/evidencia/grafana-dashboard.png)
+
+El dashboard responde las preguntas de una revisión técnica: cuántas réplicas están vivas, cuánto tráfico hay y cómo se reparte entre ellas, qué porcentaje falla, cuánto tarda el 95 % de las peticiones, cuántos logins se rechazan, y si la memoria, la CPU o el pool de conexiones a MySQL se están acercando a su límite. En la captura, la ráfaga de logins con clave equivocada se ve en rojo en el panel de logins rechazados y dispara la alerta `IntentosDeLoginFallidos`.
+
+### Cómo mostrarlo en vivo
+
+Con Docker Compose, en cualquier equipo con Docker:
+
+```bash
+cp .env.example .env        # y completar las claves
+docker compose --profile monitoreo up -d --scale app=2
+scripts/pruebas-aceptacion.sh http://localhost:8090   # genera tráfico
+```
+
+- Aplicación: <http://localhost:8090/api/health>
+- Prometheus: <http://localhost:9090> (pestañas **Targets** y **Alerts**)
+- Grafana: <http://localhost:3000>, abre directo en el dashboard
+
+En Kubernetes (por ejemplo un kind local), con el mismo script del pipeline:
+
+```bash
+scripts/desplegar-k8s.sh ghcr.io/pvscalpch/ms-auth-user:latest
+kubectl port-forward -n monitoreo svc/grafana 3000:3000
+```
+
