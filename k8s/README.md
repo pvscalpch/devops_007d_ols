@@ -4,7 +4,7 @@ Despliegue del microservicio `ms-auth-user` y su base de datos en un clúster de
 
 ## Alcance
 
-Estos manifiestos son la descripción declarativa del despliegue. **No se aplicaron contra un clúster real**: los laboratorios de AWS disponibles para el curso no permiten crear clústeres de Kubernetes, y hacerlo en una cuenta personal tiene costo. El trabajo consiste en los manifiestos y en el entendimiento de lo que cada uno hace.
+Estos manifiestos se aplican en cada push a `main` en un clúster efímero creado con kind dentro del pipeline (job `deploy-k8s`), con el script [`scripts/desplegar-k8s.sh`](../scripts/desplegar-k8s.sh). Los laboratorios de AWS del curso no permiten crear clústeres EKS; kind da un clúster real y sin costo. `04-httproute.yaml` requiere Istio y no se aplica en ese clúster. `05-hpa.yaml` agrega el autoescalado y requiere metrics-server.
 
 ## Orden de aplicación
 

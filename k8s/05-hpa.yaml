@@ -1,0 +1,74 @@
+# =====================================================================
+# Autoescalado horizontal de ms-auth-user (HorizontalPodAutoscaler)
+#
+# En Docker Compose el numero de replicas se fija a mano con
+# "--scale app=3" y queda asi hasta que alguien lo cambie. Aqui
+# Kubernetes lo ajusta solo: cada 15 segundos compara el uso de CPU de
+# los pods con el objetivo y agrega o quita replicas.
+#
+# Requisito: metrics-server instalado en el cluster. Es el que mide la
+# CPU y la memoria de cada pod; sin el, el HPA muestra "<unknown>" y no
+# escala. En EKS se instala como complemento; en el cluster kind del
+# pipeline lo instala el propio job.
+#
+# Se aplica con:  kubectl apply -f k8s/05-hpa.yaml
+# =====================================================================
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ms-auth-user
+  namespace: ms-auth-user
+  labels:
+    app: ms-auth-user
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ms-auth-user
+
+  # Nunca menos de 2: es el minimo que mantiene el servicio disponible
+  # si un pod cae o se reinicia (la misma razon de "replicas: 2" en el
+  # Deployment). Nunca mas de 5: un techo que acota el costo y protege a
+  # MySQL, que tiene un numero limitado de conexiones y no escala con
+  # la aplicacion.
+  minReplicas: 2
+  maxReplicas: 5
+
+  metrics:
+    # El porcentaje se calcula sobre el "requests" de CPU del contenedor
+    # (200m en 03-ms-auth-user.yaml), no sobre el limite. Con 70 %, se
+    # agrega una replica cuando el promedio supera unos 140m por pod.
+    # Se deja un 30 % de margen porque arrancar un pod nuevo de Spring
+    # Boot tarda cerca de un minuto: si se escalara recien al 100 %, los
+    # pods existentes quedarian saturados mientras llega la ayuda.
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+    # La memoria NO se usa como senal a proposito. La JVM reserva memoria
+    # al arrancar y rara vez la devuelve, asi que un pod en reposo ya
+    # usa buena parte de su "requests". Escalar por memoria haria que el
+    # HPA agregara pods sin que hubiera mas trafico, y al no bajar nunca
+    # el uso, tampoco los quitaria.
+
+  behavior:
+    # Subir rapido: ante un pico se pueden agregar hasta 2 pods por
+    # minuto, sin esperar.
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    # Bajar despacio: se espera 5 minutos de uso bajo antes de quitar
+    # pods, y se quita de a uno. Evita el "aleteo" de crear y destruir
+    # pods cuando el trafico sube y baja en rafagas.
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
