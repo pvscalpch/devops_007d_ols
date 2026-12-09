@@ -28,6 +28,11 @@ jobs:
   # sigue estando en el commit donde se introdujo: cualquiera que clone
   # el repositorio puede hacer checkout de ese commit y leerlo.
   #
+  # Alcance segun el evento (asi trabaja gitleaks-action): en un push o
+  # en un Pull Request revisa solo los commits nuevos; en una ejecucion
+  # manual (workflow_dispatch) revisa el historial completo. Los
+  # hallazgos antiguos ya revisados se aceptan en .gitleaksignore.
+  #
   # El job es bloqueante: si encuentra un hallazgo, falla y el pipeline
   # no construye ni publica la imagen.
   # =================================================================
@@ -56,7 +61,7 @@ jobs:
         if: always()
         run: |
           echo "## Auditoria de secretos (GitLeaks)" >> $GITHUB_STEP_SUMMARY
-          echo "- Alcance: historial completo del repositorio" >> $GITHUB_STEP_SUMMARY
+          echo "- Alcance: ${{ github.event_name == 'workflow_dispatch' && 'historial completo del repositorio' || 'commits nuevos de este evento' }}" >> $GITHUB_STEP_SUMMARY
           echo "- Bloqueante: si" >> $GITHUB_STEP_SUMMARY
           echo "- Resultado: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
 

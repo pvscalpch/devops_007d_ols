@@ -565,6 +565,8 @@ El job es bloqueante y `docker-build` depende de él, de modo que un hallazgo de
 
 Los falsos positivos se declaran uno por uno en [`.gitleaks.toml`](.gitleaks.toml), con el mismo criterio que se aplicó a [`.trivyignore`](.trivyignore): se parte del conjunto completo de reglas por defecto, no se desactiva ninguna, y solo se agregan excepciones nombradas y justificadas. Las que hay son claves de desarrollo local, valores de respaldo de los jobs del pipeline y la clave literal que exige HS256 en las pruebas unitarias. Un escáner cuyos falsos positivos se silencian en bloque deja de servir; uno al que se le declara exactamente qué se acepta sigue vigilando todo lo demás.
 
+**Un hallazgo real en el historial.** La primera ejecución manual del pipeline, que revisa el historial completo, encontró el `jwt.secret` escrito a mano en el commit inicial (`896dc11`). Ese valor se reemplazó el 01/09 por la variable `JWT_SECRET` (PR 4) y no se usa en ningún entorno, así que ya está rotado. Se acepta por su huella exacta en [`.gitleaksignore`](.gitleaksignore), con la justificación, en vez de reescribir todo el historial para borrarlo: con un secreto filtrado lo que importa es rotarlo. Las ejecuciones por push y por Pull Request no lo veían porque solo revisan los commits nuevos.
+
 Por la misma razón, el Secret de Kubernetes no se versiona. [`k8s/01-secrets.example.yaml`](k8s/01-secrets.example.yaml) es una plantilla con valores de relleno; el real se crea con `kubectl create secret` contra el clúster, sin que los valores pasen nunca por Git.
 
 ### Protección de la rama main
