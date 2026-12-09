@@ -1,0 +1,32 @@
+# =====================================================================
+# Prometheus para el entorno local con Docker Compose
+#
+# Se levanta con:  docker compose --profile monitoreo up -d
+#
+# En Compose no hay un API de Kubernetes al que preguntarle que pods
+# existen, asi que el descubrimiento se hace por DNS: el nombre "app"
+# resuelve a la IP de CADA replica del servicio. Si se escala con
+# "--scale app=3", Prometheus encuentra las tres sin cambiar este
+# archivo, y cada una aparece como un "instance" distinto.
+# =====================================================================
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alertas.yml
+
+scrape_configs:
+  - job_name: ms-auth-user
+    metrics_path: /actuator/prometheus
+    dns_sd_configs:
+      - names: [app]
+        type: A
+        port: 8090
+        refresh_interval: 15s
+
+  # El propio Prometheus: sirve para comprobar que el monitoreo
+  # tambien esta sano.
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']

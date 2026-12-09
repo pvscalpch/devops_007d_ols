@@ -1,0 +1,12 @@
+# Carga como dashboards todos los .json de la carpeta indicada. El
+# dashboard vive versionado en Git (monitoring/grafana/dashboards/) y no
+# solo dentro de Grafana: si el contenedor se recrea, vuelve igual.
+apiVersion: 1
+providers:
+  - name: carmeet
+    folder: CarMeet
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

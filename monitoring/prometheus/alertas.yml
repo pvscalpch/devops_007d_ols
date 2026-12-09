@@ -1,0 +1,79 @@
+# =====================================================================
+# Reglas de alerta de ms-auth-user
+#
+# Son las alertas propuestas en la seccion 13 del README, escritas como
+# reglas que Prometheus evalua cada 15 segundos. Las mismas reglas se
+# usan en Docker Compose y en Kubernetes.
+#
+# "for" es el tiempo que la condicion debe mantenerse antes de disparar:
+# evita alertar por un pico de un segundo. Se ven en la pestana
+# "Alerts" de Prometheus y en el panel de alertas del dashboard.
+# =====================================================================
+groups:
+  - name: ms-auth-user
+    rules:
+
+      - alert: ServicioCaido
+        expr: up{job="ms-auth-user"} == 0
+        for: 1m
+        labels:
+          severity: critica
+        annotations:
+          summary: "Una replica de ms-auth-user no responde"
+          description: "Prometheus no logra leer las metricas de {{ $labels.instance }} hace mas de 1 minuto."
+
+      - alert: TasaDeErrores5xxAlta
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="ms-auth-user", status=~"5.."}[5m]))
+            /
+          sum(rate(http_server_requests_seconds_count{job="ms-auth-user"}[5m]))
+            > 0.05
+        for: 5m
+        labels:
+          severity: critica
+        annotations:
+          summary: "Mas del 5 % de las respuestas son errores 5xx"
+          description: "La aplicacion esta fallando, no el usuario. Revisar los logs del servicio."
+
+      - alert: LatenciaLoginAlta
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(http_server_requests_seconds_bucket{job="ms-auth-user", uri="/auth/login"}[5m]))
+          ) > 2
+        for: 5m
+        labels:
+          severity: advertencia
+        annotations:
+          summary: "El p99 de /auth/login supera 2 segundos"
+          description: "Degradacion perceptible para el usuario. Suele venir de la base de datos."
+
+      - alert: PoolDeConexionesAgotado
+        expr: max(hikaricp_connections_pending{job="ms-auth-user"}) > 0
+        for: 2m
+        labels:
+          severity: advertencia
+        annotations:
+          summary: "Hay peticiones esperando una conexion libre a MySQL"
+          description: "El pool de HikariCP se agoto: el cuello de botella es la base de datos."
+
+      - alert: MemoriaHeapAlta
+        expr: |
+          sum by (instance) (jvm_memory_used_bytes{job="ms-auth-user", area="heap"})
+            /
+          sum by (instance) (jvm_memory_max_bytes{job="ms-auth-user", area="heap"} > 0)
+            > 0.9
+        for: 5m
+        labels:
+          severity: advertencia
+        annotations:
+          summary: "El heap de {{ $labels.instance }} supera el 90 %"
+          description: "Riesgo de OutOfMemoryError o de que el orquestador termine el contenedor."
+
+      - alert: IntentosDeLoginFallidos
+        expr: sum(rate(http_server_requests_seconds_count{job="ms-auth-user", uri="/auth/login", status=~"4.."}[5m])) * 60 > 30
+        for: 2m
+        labels:
+          severity: advertencia
+        annotations:
+          summary: "Mas de 30 logins rechazados por minuto"
+          description: "Posible ataque de fuerza bruta o de credenciales robadas contra /auth/login."

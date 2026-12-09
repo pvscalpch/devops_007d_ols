@@ -81,6 +81,65 @@ services:
           cpus: '0.5'
           memory: 128M
 
+
+  # -------------------------------------------------------------------
+  # Monitoreo (perfil opcional). No arranca con un "docker compose up"
+  # normal, solo con:
+  #
+  #   docker compose --profile monitoreo up -d
+  #
+  # Prometheus queda en http://localhost:9090 y Grafana en
+  # http://localhost:3000 con el dashboard ya cargado.
+  # -------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: carmeet-prometheus
+    profiles: [monitoreo]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alertas.yml:/etc/prometheus/alertas.yml:ro
+    ports:
+      - "9090:9090"
+    networks:
+      - backend
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    container_name: carmeet-grafana
+    profiles: [monitoreo]
+    depends_on:
+      - prometheus
+    environment:
+      # Acceso de solo lectura sin iniciar sesion, para la demostracion.
+      # Para editar se entra con admin / la clave de GRAFANA_ADMIN_PASSWORD.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ms-auth-user.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    networks:
+      - backend
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
 volumes:
   mysql-data:
 
