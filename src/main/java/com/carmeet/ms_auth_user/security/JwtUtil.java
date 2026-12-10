@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.security.Key;
 import java.util.Date;
+import java.util.UUID;
 
 @Component
 public class JwtUtil {
@@ -38,6 +39,13 @@ public class JwtUtil {
         return Jwts.builder()
                 .setSubject(username)
                 .claim("type", "refresh")
+                // Identificador unico (claim "jti"). Sin el, dos refresh tokens
+                // del mismo usuario emitidos en el mismo segundo salian
+                // identicos, chocaban con la restriccion UNIQUE de
+                // refresh_token.token y el login respondia 409. Lo detectaron
+                // las pruebas de aceptacion: registrarse e iniciar sesion de
+                // inmediato fallaba.
+                .setId(UUID.randomUUID().toString())
                 .setIssuedAt(new Date())
                 .setExpiration(new Date(System.currentTimeMillis() + REFRESH_EXPIRATION_MS))
                 .signWith(key, SignatureAlgorithm.HS256)

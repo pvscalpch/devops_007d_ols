@@ -135,6 +135,9 @@ spec:
           # nivel del orquestador, que es el que lo hace exigible.
           securityContext:
             runAsNonRoot: true
+            # UID y GID del usuario "spring" creado en el Dockerfile.
+            runAsUser: 10001
+            runAsGroup: 10001
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false   # la JVM escribe en /tmp
             capabilities:

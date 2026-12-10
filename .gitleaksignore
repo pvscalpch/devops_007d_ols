@@ -1,0 +1,17 @@
+# =====================================================================
+# Hallazgos de GitLeaks revisados y aceptados, uno por linea, por su
+# huella (commit:archivo:regla:linea).
+#
+# A diferencia de .gitleaks.toml, que acepta valores de relleno, aqui va
+# un secreto que SI fue real y quedo en el historial. Se acepta porque ya
+# no sirve para nada, no porque no importe.
+#
+# 896dc11 - commit inicial: application.properties traia jwt.secret
+# escrito a mano. Se corrigio el 01/09 en hotfix/jwt-secret-env (PR 4):
+# desde entonces la clave sale de la variable JWT_SECRET, y ese valor
+# antiguo no se usa en ningun entorno. Un token firmado con el no es
+# aceptado por ningun despliegue. Borrarlo del historial exigiria
+# reescribir todos los commits desde el primero, a cambio de nada:
+# lo que hay que hacer con un secreto filtrado es rotarlo, y ya se hizo.
+# =====================================================================
+896dc112cbf83a92855b3164b1c87a4a6ba4c022:src/main/resources/application.properties:generic-api-key:14

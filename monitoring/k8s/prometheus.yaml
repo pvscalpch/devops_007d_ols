@@ -1,0 +1,114 @@
+# =====================================================================
+# Prometheus dentro del cluster
+#
+# Vive en su propio namespace, "monitoreo", separado de la aplicacion:
+# el monitoreo no debe depender de lo que monitorea, y asi se puede
+# borrar o reinstalar uno sin tocar el otro.
+#
+# Su configuracion (monitoring/prometheus/prometheus-k8s.yml) y sus
+# reglas de alerta (monitoring/prometheus/alertas.yml) se cargan como
+# ConfigMap desde los mismos archivos del repositorio, sin copiarlas
+# aqui. Ver el job deploy-k8s del pipeline o monitoring/README.md.
+# =====================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoreo
+---
+# Prometheus descubre los pods preguntandole al API de Kubernetes, y
+# para eso necesita permiso de lectura. Se le da solo lectura (get,
+# list, watch) y solo sobre lo que usa: nada de escribir ni de leer
+# Secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoreo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-lectura
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, nodes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-lectura
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus-lectura
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoreo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoreo
+  labels:
+    app: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.retention.time=2d
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoreo
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http

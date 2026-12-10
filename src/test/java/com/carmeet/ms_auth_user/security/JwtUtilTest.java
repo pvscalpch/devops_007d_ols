@@ -66,6 +66,18 @@ class JwtUtilTest {
     }
 
     @Test
+    @DisplayName("Dos refresh tokens del mismo usuario emitidos seguidos son distintos")
+    void refreshTokensSeguidosSonDistintos() {
+        // Regresion: sin el claim "jti", dos tokens emitidos en el mismo
+        // segundo eran identicos y el segundo login chocaba con la
+        // restriccion UNIQUE de la tabla refresh_token (HTTP 409).
+        String primero = jwtUtil.generarRefreshToken("cristian");
+        String segundo = jwtUtil.generarRefreshToken("cristian");
+
+        assertThat(primero).isNotEqualTo(segundo);
+    }
+
+    @Test
     @DisplayName("Una cadena que no es un JWT se rechaza sin lanzar excepcion")
     void rechazaCadenaQueNoEsUnToken() {
         assertThat(jwtUtil.esValido("esto-no-es-un-token")).isFalse();

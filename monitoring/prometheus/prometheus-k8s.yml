@@ -1,0 +1,54 @@
+# =====================================================================
+# Prometheus dentro del cluster de Kubernetes
+#
+# El descubrimiento lo hace el API de Kubernetes ("kubernetes_sd"):
+# Prometheus pregunta que pods existen y raspa solo los que tienen la
+# anotacion prometheus.io/scrape: "true" (ver k8s/03-ms-auth-user.yaml).
+# Cuando el HPA agrega o quita replicas, aparecen y desaparecen como
+# objetivos sin tocar esta configuracion.
+#
+# El pipeline lo carga como ConfigMap:
+#   kubectl create configmap prometheus-config -n monitoreo \
+#     --from-file=prometheus.yml=monitoring/prometheus/prometheus-k8s.yml \
+#     --from-file=alertas.yml=monitoring/prometheus/alertas.yml
+# =====================================================================
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alertas.yml
+
+scrape_configs:
+  - job_name: ms-auth-user
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [ms-auth-user]
+    relabel_configs:
+      # Solo los pods que piden ser raspados
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: "true"
+      # Ruta de las metricas tomada de la anotacion prometheus.io/path
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      # Puerto tomado de la anotacion prometheus.io/port
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      # Etiquetas utiles en las consultas y en Grafana
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_label_version]
+        target_label: version
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']

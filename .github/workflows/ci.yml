@@ -28,6 +28,11 @@ jobs:
   # sigue estando en el commit donde se introdujo: cualquiera que clone
   # el repositorio puede hacer checkout de ese commit y leerlo.
   #
+  # Alcance segun el evento (asi trabaja gitleaks-action): en un push o
+  # en un Pull Request revisa solo los commits nuevos; en una ejecucion
+  # manual (workflow_dispatch) revisa el historial completo. Los
+  # hallazgos antiguos ya revisados se aceptan en .gitleaksignore.
+  #
   # El job es bloqueante: si encuentra un hallazgo, falla y el pipeline
   # no construye ni publica la imagen.
   # =================================================================
@@ -56,7 +61,7 @@ jobs:
         if: always()
         run: |
           echo "## Auditoria de secretos (GitLeaks)" >> $GITHUB_STEP_SUMMARY
-          echo "- Alcance: historial completo del repositorio" >> $GITHUB_STEP_SUMMARY
+          echo "- Alcance: ${{ github.event_name == 'workflow_dispatch' && 'historial completo del repositorio' || 'commits nuevos de este evento' }}" >> $GITHUB_STEP_SUMMARY
           echo "- Bloqueante: si" >> $GITHUB_STEP_SUMMARY
           echo "- Resultado: ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
 
@@ -424,3 +429,155 @@ jobs:
       - name: Desmontar el entorno
         if: always()
         run: docker compose down -v
+
+  # =================================================================
+  # Despliegue continuo en produccion simulada con Kubernetes
+  #
+  # Despues de que la imagen paso el entorno de staging (Docker
+  # Compose), se despliega en un cluster de Kubernetes real creado
+  # dentro del runner con kind (Kubernetes in Docker). Es un cluster
+  # completo, efimero y sin costo: vive lo que dura el job.
+  #
+  # Orden: cluster -> metrics-server -> aplicacion -> HPA -> monitoreo
+  #        -> pruebas de aceptacion -> verificacion del monitoreo.
+  # Si cualquier paso falla, el job queda en rojo y se guardan los
+  # logs de todos los pods como evidencia.
+  # =================================================================
+  deploy-k8s:
+    name: Desplegar en Kubernetes (produccion simulada)
+    runs-on: ubuntu-latest
+    needs: [security, deploy]
+    # Corre en push a main (produccion) o a mano desde la pestana
+    # Actions. En un workflow_dispatch el job de staging se omite, por
+    # eso se acepta "skipped" ademas de "success".
+    if: >-
+      !cancelled()
+      && needs.security.result == 'success'
+      && (needs.deploy.result == 'success' || needs.deploy.result == 'skipped')
+      && ((github.event_name == 'push' && github.ref == 'refs/heads/main')
+          || github.event_name == 'workflow_dispatch')
+    timeout-minutes: 30
+
+    permissions:
+      contents: read
+      packages: read
+
+    # Entorno de GitHub propio para produccion. En Settings >
+    # Environments se le pueden exigir revisores: el job queda en
+    # pausa hasta que alguien lo apruebe.
+    environment:
+      name: produccion-simulada
+
+    env:
+      IMAGEN_COMMIT: ghcr.io/${{ github.repository_owner }}/ms-auth-user:sha-${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Crear el cluster de Kubernetes (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: carmeet
+
+      - name: Instalar metrics-server (lo necesita el HPA para medir la CPU)
+        run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+          # kind usa certificados autofirmados en el kubelet; sin esta
+          # opcion metrics-server se niega a leerlos.
+          kubectl patch deployment metrics-server -n kube-system --type=json \
+            -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl rollout status deployment/metrics-server -n kube-system --timeout=180s
+
+      - name: Autenticar contra GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Se despliega exactamente la imagen que construyo y escaneo este
+      # mismo pipeline, identificada por el SHA del commit.
+      - name: Cargar en el cluster la imagen de este commit
+        run: |
+          docker pull "$IMAGEN_COMMIT"
+          kind load docker-image "$IMAGEN_COMMIT" --name carmeet
+
+      - name: Desplegar aplicacion, HPA y monitoreo
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: |
+          chmod +x scripts/*.sh
+          scripts/desplegar-k8s.sh "$IMAGEN_COMMIT"
+
+      - name: Pruebas de aceptacion contra el cluster
+        run: |
+          kubectl port-forward -n ms-auth-user svc/ms-auth-user 8090:8090 >/dev/null 2>&1 &
+          sleep 5
+          scripts/pruebas-aceptacion.sh http://localhost:8090
+
+      - name: Verificar que el monitoreo recoge las metricas
+        run: scripts/verificar-monitoreo.sh
+
+      - name: Verificar que el HPA lee las metricas de CPU
+        run: |
+          # metrics-server tarda alrededor de un minuto en tener la
+          # primera medicion. Mientras tanto el HPA muestra <unknown>.
+          for i in $(seq 1 24); do
+            CPU=$(kubectl get hpa ms-auth-user -n ms-auth-user \
+                  -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}')
+            if [ -n "$CPU" ]; then
+              echo "El HPA mide un uso de CPU promedio de ${CPU}%"
+              kubectl get hpa -n ms-auth-user
+              {
+                echo "## Autoescalado (HPA)"
+                echo '```'
+                kubectl get hpa -n ms-auth-user
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "El HPA no obtuvo metricas de CPU en 4 minutos"
+          kubectl describe hpa ms-auth-user -n ms-auth-user
+          exit 1
+
+      - name: Registrar la trazabilidad del despliegue
+        if: always()
+        run: |
+          {
+            echo "## Despliegue en Kubernetes (produccion simulada)"
+            echo "| Campo | Valor |"
+            echo "|---|---|"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Autor | ${{ github.actor }} |"
+            echo "| Imagen desplegada | \`$IMAGEN_COMMIT\` |"
+            echo "| Cluster | kind (efimero) |"
+            echo "| Resultado | ${{ job.status }} |"
+            echo
+            echo '```'
+            kubectl get deployments,pods,services,hpa -n ms-auth-user || true
+            kubectl get deployments,pods -n monitoreo || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Los logs de cada pod se guardan como artefacto: el cluster se
+      # destruye al terminar el job, y sin esto se perderian justo
+      # cuando hacen falta para investigar un fallo.
+      - name: Recolectar logs y eventos del cluster
+        if: always()
+        run: |
+          mkdir -p logs-k8s
+          for ns in ms-auth-user monitoreo; do
+            kubectl get events -n "$ns" --sort-by=.lastTimestamp > "logs-k8s/eventos-$ns.txt" 2>&1 || true
+            for pod in $(kubectl get pods -n "$ns" -o name 2>/dev/null); do
+              kubectl logs -n "$ns" "$pod" --all-containers > "logs-k8s/$ns-${pod#pod/}.log" 2>&1 || true
+            done
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-kubernetes
+          path: logs-k8s
+          if-no-files-found: ignore

@@ -1,0 +1,14 @@
+# Grafana arranca ya conectado a Prometheus, sin configurarlo a mano en
+# la interfaz. El uid fijo "prometheus" es el que referencia el
+# dashboard; si cambiara, los paneles quedarian sin datos.
+# "prometheus" resuelve tanto en Docker Compose (nombre del servicio)
+# como en Kubernetes (nombre del Service dentro del mismo namespace).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

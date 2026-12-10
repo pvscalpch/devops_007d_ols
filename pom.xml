@@ -31,6 +31,15 @@
 		<java.version>17</java.version>
 		<spring-cloud.version>2025.1.1</spring-cloud.version>
 
+		<!-- Tomcat embebido fijado en una version parcheada. La que trae
+		     Spring Boot por defecto (11.0.21) tiene dos CVE criticas
+		     (CVE-2026-55276 y CVE-2026-65637) que Trivy detecta en la
+		     imagen y que bloquean el pipeline. Se sube solo el parche,
+		     dentro de la misma rama 11.0.x, sin cambiar de version de
+		     Spring Boot. Se puede quitar cuando Spring Boot incluya una
+		     version igual o mayor. -->
+		<tomcat.version>11.0.30</tomcat.version>
+
 		<!-- Analisis estatico de codigo con SonarCloud -->
 		<sonar.host.url>https://sonarcloud.io</sonar.host.url>
 		<sonar.organization>cristianbv1256-bit</sonar.organization>
