@@ -35,13 +35,16 @@ LABEL org.opencontainers.image.title="ms-auth-user" \
 # curl para el HEALTHCHECK, y un usuario sin privilegios para no
 # ejecutar la aplicacion como root.
 RUN apk add --no-cache curl \
- && addgroup -S spring \
- && adduser -S spring -G spring
+ && addgroup -S -g 10001 spring \
+ && adduser -S -u 10001 -G spring spring
 
 WORKDIR /app
 COPY --from=build /build/target/*.jar app.jar
 
-USER spring
+# Se declara por numero (UID:GID) y no por nombre. Kubernetes, con
+# runAsNonRoot, solo puede verificar que el usuario no es root si es
+# numerico: con "USER spring" se niega a arrancar el contenedor.
+USER 10001:10001
 EXPOSE 8090
 
 # Docker consulta el endpoint publico de salud para saber si el
